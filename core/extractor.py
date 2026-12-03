@@ -1476,7 +1476,7 @@ def _extract_mistral_azure(pdf_path: str, model_cfg: dict, prompt: str, position
                         if isinstance(value, dict):
                             value = value.get("value")
 
-                        if isinstance(value, str) and len(value.strip()) > 250:
+                        if isinstance(value, str) and len(value.strip()) > 360:
                             merged_rows_detected = True
                             print(
                                 f"  [mistral_azure] Suspicious description detected "

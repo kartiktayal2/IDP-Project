@@ -263,6 +263,33 @@ def _value_occurs_in_text(document_text: str, value: Any) -> bool:
 
     return coverage >= 0.85
 
+def _line_number_occurs_in_text(document_text: str, value: Any) -> bool:
+    """Match numeric line numbers without treating decimal formatting as different."""
+    if value is None or not document_text:
+        return False
+
+    try:
+        expected = float(str(value).strip())
+    except (TypeError, ValueError):
+        return _value_occurs_in_text(document_text, value)
+
+    if not expected.is_integer():
+        return _value_occurs_in_text(document_text, value)
+
+    # Match complete numeric tokens only, so line 1 won't match line 11.
+    numbers = re.findall(
+        r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])",
+        document_text
+    )
+
+    for number in numbers:
+        try:
+            if float(number) == expected:
+                return True
+        except ValueError:
+            continue
+
+    return False
 
 
 def _find_label_value_proximity(
@@ -501,12 +528,81 @@ def validate_extraction(
                 }
                 continue
 
-            evidence = _value_occurs_in_text(document_text, value)
-            row_result["fields"][key] = {
-                "value": str(value),
-                "status": "evidence_found" if evidence else "not_found",
-                "evidence_found": evidence,
-            }
+            
+            # Special validation for line numbers
+            if key.casefold() == "line":
+
+                line_evidence = _line_number_occurs_in_text(
+                    document_text, value
+                )
+
+                if line_evidence:
+                    evidence = True
+
+                    row_result["fields"][key] = {
+                        "value": str(value),
+                        "status": "review",
+                        "evidence_found": True,
+                    }
+
+                    report["association_review_required"] = True
+                    report["issues"].append({
+                        "severity": "review",
+                        "code": "line_number_association_uncertain",
+                        "field": f"line_items[{row_number - 1}].{key}",
+                        "message": (
+                            f"Line number '{value}' exists in the PO text, "
+                            "but its association with this row needs "
+                            "manual verification."
+                        ),
+                    })
+
+                else:
+                    # Check whether this is a sequential row number.
+                    try:
+                        numeric_value = float(str(value).strip())
+
+                        is_sequential = (
+                            numeric_value.is_integer()
+                            and int(numeric_value) == row_number
+                        )
+
+                    except (ValueError, TypeError):
+                        is_sequential = False
+
+                    if is_sequential:
+                        evidence = True
+
+                        row_result["fields"][key] = {
+                            "value": str(value),
+                            "status": "review",
+                            "evidence_found": False,
+                        }
+
+                        report["association_review_required"] = True
+                        report["issues"].append({
+                            "severity": "review",
+                            "code": "sequential_line_number_review",
+                            "field": f"line_items[{row_number - 1}].{key}",
+                            "message": (
+                                f"Line number '{value}' matches the "
+                                f"expected row number {row_number}, "
+                                "but could not be verified in the PO text."
+                            ),
+                        })
+
+                    else:
+                        evidence = False
+
+            else:
+                evidence = _value_occurs_in_text(document_text, value)
+
+            if key.casefold() != "line":
+                row_result["fields"][key] = {
+                    "value": str(value),
+                    "status": "evidence_found" if evidence else "not_found",
+                    "evidence_found": evidence,
+                }
 
             if not evidence:
                 row_result["status"] = "needs_review"
@@ -520,6 +616,7 @@ def validate_extraction(
                         "in the current PO text."
                     ),
                 })
+
 
         # Preserve unexpected keys in the report as a schema warning.
         unexpected = sorted(set(row.keys()) - set(expected_line_keys) - {"confidence"})
@@ -816,6 +913,7 @@ def index_successful_po(
     *,
     customer_key: str | None = None,
     validation_report: dict[str, Any] | None = None,
+    extraction_file: str | Path | None = None,
     human_approved: bool = False,
     store_path: str | Path = DEFAULT_STORE,
     chunk_size: int = DEFAULT_CHUNK_CHARS,
@@ -869,6 +967,11 @@ def index_successful_po(
             "record_id": rid,
             "source_file": source_path.name[:500],
             "template_key": key,
+            "extraction_file": (
+                Path(extraction_file).name[:500]
+                if extraction_file
+                else "Unknown"
+            ),
             "chunk_index": index,
             "human_approved": True,
             "validation_version": str(validation_report.get("version", 1)),
